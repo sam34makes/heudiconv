@@ -9,6 +9,8 @@ from typing import Any
 import warnings
 
 import pydicom as dcm
+from pydicom.dataset import Dataset
+from pydicom.sequence import Sequence
 import pytest
 
 from heudiconv.cli.run import main as runner
@@ -54,13 +56,26 @@ def test_private_csa_header(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.ai_generated
 def test_embed_dicom_and_nifti_metadata(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Test dcmstack's additional fields"""
     monkeypatch.chdir(tmp_path)
     # set up testing files
-    dcmfiles = [op.join(TESTS_DATA_PATH, "axasc35.dcm")]
+    dicom = dcm.dcmread(op.join(TESTS_DATA_PATH, "axasc35.dcm"))
+    modified_attributes = Dataset()
+    modified_attributes.PatientName = "Nested^Person"
+    modified_attributes.PatientBirthDate = "19990101"
+    modified_attributes.Manufacturer = "Nested manufacturer"
+    modified_attributes.ImagePositionPatient = [1.0, 2.0, 3.0]
+    original_attributes = Dataset()
+    original_attributes.StudyDate = "20991231"
+    original_attributes.ModifiedAttributesSequence = Sequence([modified_attributes])
+    dicom.OriginalAttributesSequence = Sequence([original_attributes])
+    nested_dicom = tmp_path / "nested.dcm"
+    dicom.save_as(nested_dicom)
+    dcmfiles = [str(nested_dicom)]
     infofile = "infofile.json"
 
     out_prefix = str(tmp_path / "nifti")
@@ -84,13 +99,21 @@ def test_embed_dicom_and_nifti_metadata(
     assert op.exists(infofile)
     with open(infofile) as fp:
         out2 = json.load(fp)
+    original_attributes = out2["global"]["const"]["OriginalAttributesSequence"][0]
+    assert "StudyDate" not in original_attributes
+    modified_attributes = original_attributes["ModifiedAttributesSequence"][0]
+    assert "PatientName" not in modified_attributes
+    assert "PatientBirthDate" not in modified_attributes
+    assert modified_attributes["Manufacturer"] == "Nested manufacturer"
+    assert modified_attributes["ImagePositionPatient"] == [1.0, 2.0, 3.0]
 
     # 3) with existing metadata
-    bids = {"existing": "data"}
+    bids = {"existing": "data", "PatientPosition": "HFS"}
     embed_dicom_and_nifti_metadata(dcmfiles, niftifile, infofile, bids)
     with open(infofile) as fp:
         out3 = json.load(fp)
 
+    assert out3.pop("PatientPosition") == "HFS"
     assert out3.pop("existing") == "data"
     assert out3 == out2
 
